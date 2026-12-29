@@ -17,7 +17,7 @@ PlasmoidItem {
 
     Plasmoid.icon: duckOn ? "audio-volume-medium" : "audio-volume-muted"
     toolTipMainText: "Voice Duck"
-    toolTipSubText: duckOn ? "Other apps drop to " + level + "% while someone talks" : "Off"
+    toolTipSubText: duckOn ? "While someone talks, everything else plays at " + level + "%" : "Off"
 
     // Commands run one at a time, so fast slider moves are saved in order.
     property var pending: ({})
@@ -107,7 +107,7 @@ PlasmoidItem {
 
         PC.Switch {
             objectName: "enabledSwitch"
-            text: "Lower other apps when someone talks"
+            text: "Turn everything else down when someone talks"
             checked: root.duckOn
             enabled: root.ready
             onToggled: {
@@ -117,7 +117,7 @@ PlasmoidItem {
         }
 
         RowLayout {
-            PC.Label { text: "Volume of other apps"; Layout.fillWidth: true }
+            PC.Label { text: "While someone talks, everything else plays at"; Layout.fillWidth: true }
             PC.Label { text: root.level + "%" }
         }
         PC.Slider {
@@ -132,12 +132,12 @@ PlasmoidItem {
             }
         }
         RowLayout {
-            PC.Label { text: "Quieter"; opacity: 0.7; Layout.fillWidth: true }
-            PC.Label { text: "Louder"; opacity: 0.7 }
+            PC.Label { text: "Communications louder"; opacity: 0.7; Layout.fillWidth: true }
+            PC.Label { text: "Apps louder"; opacity: 0.7 }
         }
 
         RowLayout {
-            PC.Label { text: "Comes back after"; Layout.fillWidth: true }
+            PC.Label { text: "After they stop, volume returns in"; Layout.fillWidth: true }
             PC.Label { text: root.hold.toFixed(1) + " s" }
         }
         PC.Slider {
