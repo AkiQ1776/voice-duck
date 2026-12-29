@@ -1,0 +1,13 @@
+[Unit]
+Description=Lower other apps while someone talks in RustCord or Equibop
+After=pipewire-pulse.service wireplumber.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/voice-duck
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

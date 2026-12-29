@@ -1,0 +1,13 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{"Name": "AkiQ1776"}],
+        "Category": "Multimedia",
+        "Description": "Lowers other apps while someone talks in RustCord or Equibop",
+        "Icon": "audio-volume-medium",
+        "Id": "io.github.akiq1776.voiceduck",
+        "Name": "Voice Duck",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

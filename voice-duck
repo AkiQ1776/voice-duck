@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""voice-duck: lower other apps while someone talks in RustCord or Equibop.
+
+Listens to the loudness of the chat app's own playback (nothing is saved) and
+scales the other streams' PipeWire "softVolumes". That leaves the mixer sliders
+alone, and WirePlumber never stores the lowered level as an app's volume.
+"""
+import array, configparser, json, os, queue, re, signal, subprocess, sys, threading, time
+
+CONF = os.environ.get("VOICE_DUCK_CONF", os.path.expanduser("~/.config/voice-duck.conf"))
+RATE, FRAME = 8000, 320  # 20 ms of mono s16
+
+
+def load_config():
+    cp = configparser.ConfigParser()
+    cp.read(CONF)
+    c = cp["voice-duck"] if cp.has_section("voice-duck") else {}
+    words = lambda key, default: [w.strip().lower() for w in c.get(key, default).split(",") if w.strip()]
+    level = min(100.0, max(0.0, float(c.get("level", 70)))) / 100
+    enabled = c.get("enabled", "yes").strip().lower() in ("yes", "true", "on", "1")
+    return {
+        "enabled": enabled,
+        "set_level": level,
+        "level": level if enabled else 1.0,
+        "hold": float(c.get("hold", 1.0)),
+        "fade_in": max(0.02, float(c.get("fade_down", 0.12))),
+        "fade_out": max(0.02, float(c.get("fade_up", 0.6))),
+        "threshold": 10 ** (float(c.get("threshold_db", -45)) / 20) * 32768,
+        "voice": words("voice_apps", "rustcord, equibop"),
+        "ignore": words("ignore_apps", ""),
+    }
+
+
+def save_setting(text):
+    """Change one "key=value" from the widget, keeping the file's comments."""
+    key, _, value = text.partition("=")
+    if key == "enabled" and value in ("yes", "no"):
+        pass
+    elif key in ("level", "hold"):
+        low, high = {"level": (0, 100), "hold": (0.2, 5)}[key]
+        value = f"{min(high, max(low, float(value))):g}"
+    else:
+        sys.exit(f"cannot set {text!r}")
+    try:
+        with open(CONF) as f:
+            body = f.read()
+    except FileNotFoundError:
+        body = "[voice-duck]\n"
+    body, found = re.subn(rf"(?m)^{key}\s*=.*$", f"{key} = {value}", body)
+    if not found:
+        body = body.replace("[voice-duck]\n", f"[voice-duck]\n{key} = {value}\n", 1)
+    with open(CONF + ".new", "w") as f:
+        f.write(body)
+    os.replace(CONF + ".new", CONF)
+
+
+def identity(props):
+    parts = [props.get(k, "") for k in ("application.name", "application.process.binary", "node.name")]
+    try:
+        with open(f"/proc/{int(props['application.process.id'])}/cmdline", "rb") as f:
+            parts.append(f.read().replace(b"\0", b" ").decode(errors="replace"))
+    except (KeyError, ValueError, OSError):
+        pass
+    return parts
+
+
+def matches(props, words, use_cmdline=False):
+    parts = identity(props)
+    text = " ".join(parts if use_cmdline else parts[:3]).lower()
+    return any(w in text for w in words)
+
+
+class Listener(threading.Thread):
+    """Reports each moment one chat-app stream is loud enough to be speech."""
+
+    def __init__(self, index, threshold, on_voice):
+        super().__init__(daemon=True)
+        self.threshold, self.on_voice = threshold, on_voice
+        self.proc = subprocess.Popen(
+            ["parec", f"--monitor-stream={index}", "--raw", "--format=s16le", f"--rate={RATE}",
+             "--channels=1", "--latency-msec=20", "--client-name=voice-duck"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.start()
+
+    def run(self):
+        loud = 0
+        while len(data := self.proc.stdout.read(FRAME)) == FRAME:
+            samples = array.array("h", data)
+            rms = (sum(s * s for s in samples) / len(samples)) ** 0.5
+            loud = loud + 1 if rms > self.threshold else 0
+            if loud >= 2:
+                self.on_voice()
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait()
+
+
+class Ducker:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.events = queue.SimpleQueue()
+        self.listeners, self.targets = {}, {}
+        self.gain, self.last_voice = 1.0, float("-inf")
+        self.cli = subprocess.Popen(["pw-cli"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        self.sub = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True)
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        for line in self.sub.stdout:
+            if "sink-input" in line:
+                self.events.put("refresh")
+        self.events.put("lost")
+
+    def voice(self):
+        self.last_voice = time.monotonic()
+        if self.gain > self.cfg["level"]:
+            self.events.put("voice")
+
+    def refresh(self):
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True)
+        if out.returncode:
+            raise ConnectionError("audio server went away")
+        voices, targets = set(), {}
+        for s in json.loads(out.stdout or "[]"):
+            p = s["properties"]
+            if matches(p, self.cfg["voice"], use_cmdline=True):
+                voices.add(s["index"])
+            elif p.get("object.id") and p.get("media.role") != "event" and not matches(p, self.cfg["ignore"]):
+                base = tuple((v["value"] / 65536) ** 3 for v in s["volume"].values())
+                targets[s["index"]] = (p["object.id"], base)
+        for i in list(self.listeners):
+            if i not in voices or not self.listeners[i].is_alive():
+                self.listeners.pop(i).stop()
+        for i in voices - self.listeners.keys():
+            self.listeners[i] = Listener(i, self.cfg["threshold"], self.voice)
+        changed = {i: t for i, t in targets.items() if self.targets.get(i) != t}
+        self.targets = targets
+        if self.gain < 1:
+            self.apply(changed)
+
+    def apply(self, targets):
+        for node, base in targets.values():
+            vols = ", ".join(f"{b * self.gain ** 3:.6f}" for b in base)
+            self.cli.stdin.write(f"set-param {node} Props {{ softVolumes: [ {vols} ] }}\n")
+        self.cli.stdin.flush()
+
+    def run(self):
+        self.refresh()
+        # A previous run that was killed may have left streams lowered.
+        self.apply(self.targets)
+        pending, tick = None, 0.03
+        while True:
+            speaking = time.monotonic() - self.last_voice < self.cfg["hold"]
+            goal = self.cfg["level"] if speaking else 1.0
+            if self.gain != goal:
+                step = max(0.1, 1 - self.cfg["level"]) * tick / self.cfg["fade_in" if speaking else "fade_out"]
+                self.gain = max(goal, self.gain - step) if speaking else min(goal, self.gain + step)
+                self.apply(self.targets)
+                wait = tick
+            elif speaking:
+                wait = 0.1
+            else:
+                wait = None
+            if pending is not None:
+                left = max(0, pending - time.monotonic())
+                wait = left if wait is None else min(wait, left)
+            try:
+                event = self.events.get(timeout=wait)
+                if event == "lost" or self.cli.poll() is not None:
+                    raise ConnectionError("audio server went away")
+                if event == "reload":
+                    try:
+                        self.cfg = load_config()
+                    except (configparser.Error, ValueError) as error:
+                        print(f"settings not loaded: {error}", file=sys.stderr)
+                if event == "refresh" and pending is None:
+                    pending = time.monotonic() + 0.1
+            except queue.Empty:
+                pass
+            if pending is not None and time.monotonic() >= pending:
+                pending = None
+                self.refresh()
+
+    def close(self):
+        try:
+            self.gain = 1.0
+            self.refresh()
+            self.apply(self.targets)
+            self.cli.stdin.write("quit\n")
+            self.cli.stdin.close()
+            self.cli.wait(2)
+        except Exception as error:
+            print(f"restore: {error}", file=sys.stderr)
+        for listener in self.listeners.values():
+            listener.stop()
+        self.sub.terminate()
+
+
+def main():
+    if sys.argv[1:2] == ["--set"] and len(sys.argv) == 3:
+        save_setting(sys.argv[2])
+        subprocess.run(["systemctl", "--user", "reload", "voice-duck.service"], stderr=subprocess.DEVNULL)
+    if len(sys.argv) > 1:
+        cfg = load_config()
+        print(json.dumps({"enabled": cfg["enabled"], "level": round(cfg["set_level"] * 100), "hold": cfg["hold"]}))
+        return
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    ducker = Ducker(load_config())
+    signal.signal(signal.SIGHUP, lambda *_: ducker.events.put("reload"))
+    try:
+        ducker.run()
+    except KeyboardInterrupt:
+        pass
+    except ConnectionError as error:
+        sys.exit(str(error))
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        ducker.close()
+
+
+main()
