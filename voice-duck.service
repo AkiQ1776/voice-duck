@@ -1,5 +1,5 @@
 [Unit]
-Description=Lower other apps while someone talks in RustCord or Equibop
+Description=Lower other apps while someone talks in a voice chat app
 After=pipewire-pulse.service wireplumber.service
 StartLimitIntervalSec=0
 

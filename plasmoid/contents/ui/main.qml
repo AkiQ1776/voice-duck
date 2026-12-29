@@ -117,7 +117,7 @@ PlasmoidItem {
         }
 
         RowLayout {
-            PC.Label { text: "Game and video volume"; Layout.fillWidth: true }
+            PC.Label { text: "Volume of other apps"; Layout.fillWidth: true }
             PC.Label { text: root.level + "%" }
         }
         PC.Slider {
@@ -132,8 +132,8 @@ PlasmoidItem {
             }
         }
         RowLayout {
-            PC.Label { text: "Voices win more"; opacity: 0.7; Layout.fillWidth: true }
-            PC.Label { text: "Game stays louder"; opacity: 0.7 }
+            PC.Label { text: "Quieter"; opacity: 0.7; Layout.fillWidth: true }
+            PC.Label { text: "Louder"; opacity: 0.7 }
         }
 
         RowLayout {

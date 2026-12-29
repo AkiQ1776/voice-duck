@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""voice-duck: lower other apps while someone talks in RustCord or Equibop.
+"""voice-duck: lower other apps while someone talks in a voice chat app.
 
 Listens to the loudness of the chat app's own playback (nothing is saved) and
 scales the other streams' PipeWire "softVolumes". That leaves the mixer sliders
@@ -26,7 +26,7 @@ def load_config():
         "fade_in": max(0.02, float(c.get("fade_down", 0.12))),
         "fade_out": max(0.02, float(c.get("fade_up", 0.6))),
         "threshold": 10 ** (float(c.get("threshold_db", -45)) / 20) * 32768,
-        "voice": words("voice_apps", "rustcord, equibop"),
+        "voice": words("voice_apps", "discord, vesktop, equibop, legcord, webcord, rustcord, teamspeak, mumble"),
         "ignore": words("ignore_apps", ""),
     }
 
@@ -207,6 +207,9 @@ def main():
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    # pactl translates its event text, and watch() needs the English words.
+    os.environ["LC_ALL"] = "C.UTF-8"
+    os.environ.pop("LANGUAGE", None)
     ducker = Ducker(load_config())
     signal.signal(signal.SIGHUP, lambda *_: ducker.events.put("reload"))
     try:
